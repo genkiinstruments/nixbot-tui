@@ -26,6 +26,7 @@
               ./Cargo.lock
               ./src
               ./tests
+              ./skills
             ];
           };
           cargoLock.lockFile = ./Cargo.lock;
@@ -37,6 +38,9 @@
           __darwinAllowLocalNetworking = true;
           # reqwest loads the system roots when a client is built, even for plain http.
           nativeCheckInputs = [ pkgs.cacert ];
+          postInstall = ''
+            install -Dm644 skills/nixbot-cli/SKILL.md $out/share/skills/nixbot-cli/SKILL.md
+          '';
           meta.mainProgram = "nixbot-tui";
         };
       });

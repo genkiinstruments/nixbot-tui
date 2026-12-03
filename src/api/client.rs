@@ -120,17 +120,66 @@ impl Client {
         self.get_json(self.url(&["api", "repos"])).await
     }
 
+    pub async fn repos_raw(&self) -> Result<serde_json::Value> {
+        self.get_json(self.url(&["api", "repos"])).await
+    }
+
     pub async fn queue(&self) -> Result<Vec<QueueEntry>> {
         self.get_json(self.url(&["api", "queue"])).await
     }
 
     pub async fn builds(&self, repo: &RepoRef, page: u32) -> Result<BuildPage> {
+        self.builds_filtered(repo, page, None, None).await
+    }
+
+    pub async fn builds_filtered(
+        &self,
+        repo: &RepoRef,
+        page: u32,
+        branch: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<BuildPage> {
         let mut url = self.repo_url(repo, &["builds"]);
-        url.query_pairs_mut().append_pair("page", &page.to_string());
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("page", &page.to_string());
+            if let Some(b) = branch {
+                pairs.append_pair("branch", b);
+            }
+            if let Some(s) = status {
+                pairs.append_pair("status", s);
+            }
+        }
+        self.get_json(url).await
+    }
+
+    pub async fn builds_raw(
+        &self,
+        repo: &RepoRef,
+        page: u32,
+        branch: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let mut url = self.repo_url(repo, &["builds"]);
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("page", &page.to_string());
+            if let Some(b) = branch {
+                pairs.append_pair("branch", b);
+            }
+            if let Some(s) = status {
+                pairs.append_pair("status", s);
+            }
+        }
         self.get_json(url).await
     }
 
     pub async fn build(&self, repo: &RepoRef, number: u64) -> Result<BuildDetail> {
+        self.get_json(self.repo_url(repo, &["builds", &number.to_string()]))
+            .await
+    }
+
+    pub async fn build_raw(&self, repo: &RepoRef, number: u64) -> Result<serde_json::Value> {
         self.get_json(self.repo_url(repo, &["builds", &number.to_string()]))
             .await
     }

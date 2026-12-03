@@ -30,12 +30,14 @@ pub struct Host {
     pub token: Option<Token>,
 }
 
-/// One `["https://…"]` table. `remotes` only picks a host for `nbo` inside a checkout; the TUI
-/// shows every configured host, so it is not read.
+/// One `["https://…"]` table in `hosts.toml`.
 #[derive(Debug, Default, Deserialize)]
 struct HostEntry {
     token: Option<String>,
+    token_file: Option<String>,
     token_command: Option<String>,
+    #[serde(default)]
+    remotes: Vec<String>,
 }
 
 /// `$XDG_CONFIG_HOME/nixbot/hosts.toml`, the file the `nbo` CLI reads too.
@@ -94,19 +96,146 @@ where
     }
     entries
         .into_iter()
-        .map(|(url, entry)| {
-            let token = match (&env_token, entry.token, entry.token_command) {
-                (Some(token), _, _) => Some(token.clone()),
-                (None, Some(token), _) => Some(token),
-                (None, None, Some(command)) => Some(run(&command)?),
-                (None, None, None) => None,
-            };
-            Ok(Host {
-                url: url.trim_end_matches('/').to_owned(),
-                token: token.filter(|t| !t.is_empty()).map(Token),
-            })
-        })
+        .map(|(url, entry)| resolve_host(url, entry, env_token.as_deref(), &run))
         .collect()
+}
+
+fn resolve_host<R>(
+    url: String,
+    entry: HostEntry,
+    env_token: Option<&str>,
+    run: &R,
+) -> Result<Host>
+where
+    R: Fn(&str) -> Result<String>,
+{
+    let token = match (env_token, entry.token, entry.token_file, entry.token_command) {
+        (Some(token), _, _, _) => Some(token.to_owned()),
+        (None, Some(token), _, _) => Some(token),
+        (None, None, Some(path), _) => Some(read_token_file(&path)?),
+        (None, None, None, Some(command)) => Some(run(&command)?),
+        (None, None, None, None) => None,
+    };
+    Ok(Host {
+        url: url.trim_end_matches('/').to_owned(),
+        token: token.filter(|t| !t.is_empty()).map(Token),
+    })
+}
+
+/// Reads a token from a file; the first line trimmed is the token.
+pub fn read_token_file(path: &str) -> Result<String> {
+    let expanded = if let Some(rest) = path.strip_prefix("~/") {
+        let base = etcetera::choose_base_strategy().context("finding home directory")?;
+        base.home_dir().join(rest)
+    } else {
+        PathBuf::from(path)
+    };
+    let text = std::fs::read_to_string(&expanded)
+        .with_context(|| format!("reading token_file {}", expanded.display()))?;
+    Ok(text.lines().next().unwrap_or_default().trim().to_owned())
+}
+
+/// Selects one host for the `nbo` CLI, matching `nbo`'s precedence:
+/// `NIXBOT_URL`, `hosts.toml` `remotes` matching `repo_remote`, `git config nixbot.url`,
+/// the sole `hosts.toml` entry, or `remotes` matching `origin_remote`.
+pub fn load_for_cli(repo_remote: Option<&str>, origin_remote: Option<&str>) -> Result<Host> {
+    let env = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+    let path = config_path();
+    let text = match &path {
+        Some(path) if path.exists() => Some(
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?,
+        ),
+        _ => None,
+    };
+    resolve_for_cli(
+        text.as_deref(),
+        env("NIXBOT_URL").as_deref(),
+        git_config("nixbot.url").as_deref(),
+        env("NIXBOT_TOKEN").as_deref(),
+        repo_remote,
+        origin_remote,
+        run_token_command,
+    )
+    .with_context(|| match &path {
+        Some(path) => format!("loading {}", path.display()),
+        None => "loading the nixbot configuration".to_owned(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_for_cli<R>(
+    toml: Option<&str>,
+    env_url: Option<&str>,
+    git_url: Option<&str>,
+    env_token: Option<&str>,
+    repo_remote: Option<&str>,
+    origin_remote: Option<&str>,
+    run: R,
+) -> Result<Host>
+where
+    R: Fn(&str) -> Result<String>,
+{
+    let entries: BTreeMap<String, HostEntry> = match toml {
+        Some(text) => toml::from_str(text).context("parsing hosts.toml")?,
+        None => BTreeMap::new(),
+    };
+    let find_url = |target: &str, map: BTreeMap<String, HostEntry>| {
+        let target = target.trim_end_matches('/').to_owned();
+        let entry = map
+            .into_iter()
+            .find(|(u, _)| u.trim_end_matches('/') == target)
+            .map(|(_, e)| e)
+            .unwrap_or_default();
+        (target, entry)
+    };
+    let find_remote = |needle: &str, map: &BTreeMap<String, HostEntry>| {
+        map.iter()
+            .find(|(_, e)| e.remotes.iter().any(|pat| glob_match(pat, needle)))
+            .map(|(u, _)| u.clone())
+    };
+
+    let (url, entry) = if let Some(u) = env_url {
+        find_url(u, entries)
+    } else if let Some(url) = repo_remote.and_then(|r| find_remote(r, &entries)) {
+        find_url(&url, entries)
+    } else if let Some(u) = git_url {
+        find_url(u, entries)
+    } else if entries.len() == 1 {
+        entries.into_iter().next().unwrap()
+    } else if let Some(url) = origin_remote.and_then(|r| find_remote(r, &entries)) {
+        find_url(&url, entries)
+    } else {
+        bail!("no server configured: set NIXBOT_URL or add a [\"https://…\"] table to hosts.toml");
+    };
+    resolve_host(url, entry, env_token, &run)
+}
+
+/// Simple `*` glob matching (case-insensitive) for `hosts.toml` `remotes` patterns.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
+    let t: Vec<char> = text.to_ascii_lowercase().chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star_p, mut star_t) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 /// Runs `token_command` through the shell; the first line of its output is the token.
