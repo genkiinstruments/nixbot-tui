@@ -100,16 +100,16 @@ where
         .collect()
 }
 
-fn resolve_host<R>(
-    url: String,
-    entry: HostEntry,
-    env_token: Option<&str>,
-    run: &R,
-) -> Result<Host>
+fn resolve_host<R>(url: String, entry: HostEntry, env_token: Option<&str>, run: &R) -> Result<Host>
 where
     R: Fn(&str) -> Result<String>,
 {
-    let token = match (env_token, entry.token, entry.token_file, entry.token_command) {
+    let token = match (
+        env_token,
+        entry.token,
+        entry.token_file,
+        entry.token_command,
+    ) {
         (Some(token), _, _, _) => Some(token.to_owned()),
         (None, Some(token), _, _) => Some(token),
         (None, None, Some(path), _) => Some(read_token_file(&path)?),

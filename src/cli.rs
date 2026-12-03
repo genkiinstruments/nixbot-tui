@@ -52,7 +52,10 @@ pub fn parse_repo_arg(spec: &str) -> Result<RepoRef> {
 /// `ssh://git@github.com/owner/repo.git`) into `(RepoRef, "host/owner/name")`.
 pub fn parse_git_remote(url: &str) -> Option<(RepoRef, String)> {
     let url = url.trim();
-    let (host, path) = if let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) {
+    let (host, path) = if let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    {
         let rest = rest.split('@').next_back().unwrap_or(rest);
         let (h, p) = rest.split_once('/')?;
         (h, p)
