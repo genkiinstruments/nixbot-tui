@@ -165,11 +165,7 @@ fn status_icon(status: &Status) -> &'static str {
 
 fn resolve_client_and_repo(repo_opt: &RepoOpt) -> Result<(Client, Option<RepoRef>)> {
     let origin = git_origin_remote();
-    let explicit_repo = repo_opt
-        .repo
-        .as_deref()
-        .map(parse_repo_arg)
-        .transpose()?;
+    let explicit_repo = repo_opt.repo.as_deref().map(parse_repo_arg).transpose()?;
     let repo_remote = explicit_repo.as_ref().map(repo_remote_host_path);
     let origin_remote = origin.as_ref().map(|(_, r)| r.as_str());
     let host = config::load_for_cli(repo_remote.as_deref(), origin_remote)?;
@@ -182,11 +178,7 @@ fn require_repo(repo: Option<RepoRef>) -> Result<RepoRef> {
     repo.context("could not infer repository from git origin; pass -R [forge/]owner/name")
 }
 
-async fn resolve_build_number(
-    client: &Client,
-    repo: &RepoRef,
-    number: Option<u64>,
-) -> Result<u64> {
+async fn resolve_build_number(client: &Client, repo: &RepoRef, number: Option<u64>) -> Result<u64> {
     if let Some(n) = number {
         return Ok(n);
     }
@@ -297,12 +289,24 @@ async fn cmd_build_list(args: BuildListArgs) -> Result<ExitCode> {
             .map(|n| format!("{n:>4}"))
             .unwrap_or_else(|| "    ".to_owned());
         let sha: String = b.commit_sha.chars().take(12).collect();
-        println!(
-            "{:<4} {icon} {:<10} {:<12} {pr}  {sha}  {}",
+        let line = format!(
+            "{:<4} {icon} {:<10} {:<12} {pr}  {sha}  {}\n",
             b.number, label, b.branch, b.created_at
         );
+        if !write_stdout(&line) {
+            return Ok(ExitCode::SUCCESS);
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn write_stdout(s: &str) -> bool {
+    use std::io::Write;
+    match std::io::stdout().write_all(s.as_bytes()) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => false,
+        Err(e) => panic!("failed writing to stdout: {e}"),
+    }
 }
 
 async fn cmd_build_view(args: BuildViewArgs) -> Result<ExitCode> {
@@ -344,10 +348,20 @@ async fn cmd_build_view(args: BuildViewArgs) -> Result<ExitCode> {
         active.len()
     );
     for a in &failed {
-        println!("  {} {} {}", status_icon(&a.status), a.status.label(), a.attr);
+        println!(
+            "  {} {} {}",
+            status_icon(&a.status),
+            a.status.label(),
+            a.attr
+        );
     }
     for a in &active {
-        println!("  {} {} {}", status_icon(&a.status), a.status.label(), a.attr);
+        println!(
+            "  {} {} {}",
+            status_icon(&a.status),
+            a.status.label(),
+            a.attr
+        );
     }
     if !detail.effects.is_empty() {
         println!("effects:");
@@ -394,12 +408,7 @@ async fn cmd_build_watch(args: BuildWatchArgs) -> Result<ExitCode> {
                 continue;
             }
             if !a.status.is_active() && seen.get(&a.attr) != Some(&a.status) {
-                println!(
-                    "{} {} {}",
-                    status_icon(&a.status),
-                    a.status.label(),
-                    a.attr
-                );
+                println!("{} {} {}", status_icon(&a.status), a.status.label(), a.attr);
                 seen.insert(a.attr.clone(), a.status.clone());
             }
         }
@@ -513,7 +522,9 @@ async fn cmd_log(args: LogArgs) -> Result<ExitCode> {
 
     if let Some(attr_q) = &args.attr {
         let attr = resolve_attr(&detail.attributes, attr_q)?;
-        let text = client.log_text(&repo, number, &attr.attr, args.tail).await?;
+        let text = client
+            .log_text(&repo, number, &attr.attr, args.tail)
+            .await?;
         print!("{text}");
         if args.follow && attr.status.is_active() {
             let mut stream = client.log_stream(&repo, number, &attr.attr).await?;
