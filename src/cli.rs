@@ -1,8 +1,11 @@
 use std::process::Command;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
-use crate::api::{Attribute, Effect, RepoRef};
+use crate::{
+    api::{Attribute, Client, Effect, RepoRef},
+    format::short_sha,
+};
 
 /// Maps a git host to a nixbot forge name (`github.com` -> `github`, etc.).
 fn host_to_forge(host: &str) -> String {
@@ -105,6 +108,16 @@ pub fn git_head_sha() -> Option<String> {
     }
     let sha = String::from_utf8(out.stdout).ok()?.trim().to_owned();
     (!sha.is_empty()).then_some(sha)
+}
+
+/// Looks up the newest build matching `commit` via the server's commit filter.
+/// Returns an error when no build matches instead of falling back to an unrelated build.
+pub async fn build_number_for_commit(client: &Client, repo: &RepoRef, commit: &str) -> Result<u64> {
+    let page = client.builds_for_commit(repo, commit).await?;
+    page.items
+        .first()
+        .map(|b| b.number)
+        .with_context(|| format!("no build found for commit {} in {repo}", short_sha(commit)))
 }
 
 /// Resolves an attribute argument (exact match, else unambiguous substring match).
