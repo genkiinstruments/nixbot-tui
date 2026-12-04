@@ -6,8 +6,8 @@ use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde::de::DeserializeOwned;
 
 use super::types::{
-    BuildDetail, BuildPage, EffectEvent, EffectRun, LogEvent, QueueEntry, Repo, RepoRef,
-    ScheduleRun, StatusEvent,
+    ApproveResult, AttributeHistoryEntry, BuildDetail, BuildPage, EffectEvent, EffectRun, LogEvent,
+    QueueEntry, Repo, RepoRef, ScheduleRun, StatusEvent,
 };
 use crate::{actions::Action, config::Token};
 
@@ -128,8 +128,18 @@ impl Client {
         self.get_json(self.url(&["api", "queue"])).await
     }
 
+    pub async fn queue_raw(&self) -> Result<serde_json::Value> {
+        self.get_json(self.url(&["api", "queue"])).await
+    }
+
     pub async fn builds(&self, repo: &RepoRef, page: u32) -> Result<BuildPage> {
         self.builds_filtered(repo, page, None, None).await
+    }
+
+    pub async fn builds_for_commit(&self, repo: &RepoRef, commit: &str) -> Result<BuildPage> {
+        let mut url = self.repo_url(repo, &["builds"]);
+        url.query_pairs_mut().append_pair("commit", commit);
+        self.get_json(url).await
     }
 
     pub async fn builds_filtered(
@@ -182,6 +192,22 @@ impl Client {
     pub async fn build_raw(&self, repo: &RepoRef, number: u64) -> Result<serde_json::Value> {
         self.get_json(self.repo_url(repo, &["builds", &number.to_string()]))
             .await
+    }
+
+    pub async fn attribute_history(
+        &self,
+        repo: &RepoRef,
+        attr: &str,
+    ) -> Result<Vec<AttributeHistoryEntry>> {
+        self.get_json(self.repo_url(repo, &["attrs", attr])).await
+    }
+
+    pub async fn attribute_history_raw(
+        &self,
+        repo: &RepoRef,
+        attr: &str,
+    ) -> Result<serde_json::Value> {
+        self.get_json(self.repo_url(repo, &["attrs", attr])).await
     }
 
     pub async fn log_text(
@@ -299,6 +325,18 @@ impl Client {
             return Err(Error::NoToken(self.base().to_owned()));
         }
         let url = self.repo_url(repo, &["schedules", schedule, "effects", effect, "run"]);
+        let request = self.request(Method::POST, url).timeout(REQUEST_TIMEOUT);
+        Ok(Self::send(request).await?.json().await?)
+    }
+
+    /// Approve CI for a pull request held by the contributor gate. Needs an
+    /// admin or repo writer token.
+    pub async fn approve_pr(&self, repo: &RepoRef, pr_number: u64) -> Result<ApproveResult> {
+        if self.token.is_none() {
+            return Err(Error::NoToken(self.base().to_owned()));
+        }
+        let pr = pr_number.to_string();
+        let url = self.repo_url(repo, &["pulls", &pr, "approve"]);
         let request = self.request(Method::POST, url).timeout(REQUEST_TIMEOUT);
         Ok(Self::send(request).await?.json().await?)
     }

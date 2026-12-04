@@ -7,10 +7,11 @@ use nixbot_tui::{
     actions::{Action, Target, Verb},
     api::{Client, EffectEvent, LogEvent, Outcome, RepoRef, Status},
     cli::{
-        git_head_sha, git_origin_remote, parse_repo_arg, repo_remote_host_path, resolve_attr,
-        resolve_effect,
+        build_number_for_commit, git_head_sha, git_origin_remote, parse_repo_arg,
+        repo_remote_host_path, resolve_attr, resolve_effect,
     },
     config,
+    format::{queue_note, short_sha},
 };
 
 #[derive(Parser)]
@@ -37,6 +38,18 @@ enum Command {
         #[command(subcommand)]
         command: BuildCommand,
     },
+    /// Show builds currently running or waiting across all repos
+    Queue(QueueArgs),
+    /// Inspect flake attributes across builds
+    Attr {
+        #[command(subcommand)]
+        command: AttrCommand,
+    },
+    /// Pull-request actions
+    Pr {
+        #[command(subcommand)]
+        command: PrCommand,
+    },
     /// Fetch build, attribute, or effect logs
     Log(LogArgs),
     /// Trigger scheduled (onSchedule) effects
@@ -44,6 +57,45 @@ enum Command {
         #[command(subcommand)]
         command: ScheduleCommand,
     },
+}
+
+#[derive(Args)]
+struct QueueArgs {
+    /// Print raw JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Subcommand)]
+enum AttrCommand {
+    /// Show pass/fail history of one attribute across builds (newest first)
+    History(AttrHistoryArgs),
+}
+
+#[derive(Args)]
+struct AttrHistoryArgs {
+    /// Full attribute name, e.g. checks.x86_64-linux.treefmt
+    attr: String,
+    #[command(flatten)]
+    repo: RepoOpt,
+    #[arg(long)]
+    limit: Option<usize>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Subcommand)]
+enum PrCommand {
+    /// Approve CI for a pull request waiting on the contributor gate
+    Approve(PrApproveArgs),
+}
+
+#[derive(Args)]
+struct PrApproveArgs {
+    /// Pull request number
+    number: u64,
+    #[command(flatten)]
+    repo: RepoOpt,
 }
 
 #[derive(Subcommand)]
@@ -206,19 +258,9 @@ async fn resolve_build_number(client: &Client, repo: &RepoRef, number: Option<u6
     if let Some(n) = number {
         return Ok(n);
     }
-    let page = client.builds(repo, 1).await?;
-    if let Some(sha) = git_head_sha()
-        && let Some(b) = page
-            .items
-            .iter()
-            .find(|b| b.commit_sha == sha || b.commit_sha.starts_with(&sha))
-    {
-        return Ok(b.number);
-    }
-    page.items
-        .first()
-        .map(|b| b.number)
-        .context("no builds found for repository")
+    let sha = git_head_sha()
+        .context("no build number given and could not read git HEAD; pass a build number")?;
+    build_number_for_commit(client, repo, &sha).await
 }
 
 #[tokio::main]
@@ -274,11 +316,83 @@ async fn run() -> Result<ExitCode> {
             BuildCommand::Restart(args) => cmd_build_control(Verb::Restart, args).await,
             BuildCommand::Cancel(args) => cmd_build_control(Verb::Cancel, args).await,
         },
+        Command::Queue(args) => cmd_queue(args).await,
+        Command::Attr {
+            command: AttrCommand::History(args),
+        } => cmd_attr_history(args).await,
+        Command::Pr {
+            command: PrCommand::Approve(args),
+        } => cmd_pr_approve(args).await,
         Command::Log(args) => cmd_log(args).await,
         Command::Schedule {
             command: ScheduleCommand::Run(args),
         } => cmd_schedule_run(args).await,
     }
+}
+
+async fn cmd_queue(args: QueueArgs) -> Result<ExitCode> {
+    let (client, _) = resolve_client_and_repo(&RepoOpt { repo: None })?;
+    if args.json {
+        let raw = client.queue_raw().await?;
+        println!("{}", serde_json::to_string_pretty(&raw)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for entry in client.queue().await? {
+        let b = &entry.build;
+        let icon = status_icon(&b.status);
+        let label = b.status.label();
+        let repo = entry.repo();
+        let pr = b.pr_number.map(|n| format!("#{n}")).unwrap_or_default();
+        let sha = short_sha(&b.commit_sha);
+        let note = queue_note(b)
+            .or_else(|| entry.queue_position.map(|p| format!("pos {p}")))
+            .map(|n| format!("  ({n})"))
+            .unwrap_or_default();
+        let line = format!(
+            "{repo}  #{:<4} {icon} {:<10} {:<12} {:<6} {sha}{note}\n",
+            b.number, label, b.branch, pr
+        );
+        if !write_stdout(&line) {
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn cmd_attr_history(args: AttrHistoryArgs) -> Result<ExitCode> {
+    let (client, repo) = resolve_client_and_repo(&args.repo)?;
+    let repo = require_repo(repo)?;
+    if args.json {
+        let raw = client.attribute_history_raw(&repo, &args.attr).await?;
+        println!("{}", serde_json::to_string_pretty(&raw)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let entries = client.attribute_history(&repo, &args.attr).await?;
+    if entries.is_empty() {
+        eprintln!("no history for {:?} in {repo}", args.attr);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for h in entries.into_iter().take(args.limit.unwrap_or(usize::MAX)) {
+        let icon = status_icon(&h.attribute.status);
+        let label = h.attribute.status.label();
+        let sha = short_sha(&h.commit_sha);
+        let line = format!(
+            "{:<4} {icon} {:<17} {:<12}  {sha}  {}\n",
+            h.build_number, label, h.branch, h.build_created_at
+        );
+        if !write_stdout(&line) {
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn cmd_pr_approve(args: PrApproveArgs) -> Result<ExitCode> {
+    let (client, repo) = resolve_client_and_repo(&args.repo)?;
+    let repo = require_repo(repo)?;
+    let res = client.approve_pr(&repo, args.number).await?;
+    println!("approved PR #{} on {repo}", res.pr_number);
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn cmd_build_list(args: BuildListArgs) -> Result<ExitCode> {
