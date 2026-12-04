@@ -215,6 +215,12 @@ pub struct EffectRun {
     pub skip_reason: Option<String>,
 }
 
+/// The effect run an on-demand `onSchedule` trigger started.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ScheduleRun {
+    pub run_id: u64,
+}
+
 /// A cue from `/api/events` that something about a build changed.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct StatusEvent {

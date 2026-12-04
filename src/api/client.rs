@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 
 use super::types::{
     BuildDetail, BuildPage, EffectEvent, EffectRun, LogEvent, QueueEntry, Repo, RepoRef,
-    StatusEvent,
+    ScheduleRun, StatusEvent,
 };
 use crate::{actions::Action, config::Token};
 
@@ -285,6 +285,22 @@ impl Client {
         }
         Self::send(self.request(Method::POST, url).timeout(REQUEST_TIMEOUT)).await?;
         Ok(())
+    }
+
+    /// Start an `onSchedule` effect now, as its schedule would. Needs a repo
+    /// admin token; an unknown schedule/effect pair is a 404.
+    pub async fn run_schedule(
+        &self,
+        repo: &RepoRef,
+        schedule: &str,
+        effect: &str,
+    ) -> Result<ScheduleRun> {
+        if self.token.is_none() {
+            return Err(Error::NoToken(self.base().to_owned()));
+        }
+        let url = self.repo_url(repo, &["schedules", schedule, "effects", effect, "run"]);
+        let request = self.request(Method::POST, url).timeout(REQUEST_TIMEOUT);
+        Ok(Self::send(request).await?.json().await?)
     }
 
     /// The build's page in the web UI.

@@ -39,6 +39,30 @@ enum Command {
     },
     /// Fetch build, attribute, or effect logs
     Log(LogArgs),
+    /// Trigger scheduled (onSchedule) effects
+    Schedule {
+        #[command(subcommand)]
+        command: ScheduleCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ScheduleCommand {
+    /// Start an onSchedule effect now, as its schedule would (repo admin)
+    Run(ScheduleRunArgs),
+}
+
+#[derive(Args)]
+struct ScheduleRunArgs {
+    /// Schedule name: the key under herculesCI.onSchedule, e.g. flake-update
+    schedule: String,
+    /// Effect name within the schedule, e.g. update
+    effect: String,
+    #[command(flatten)]
+    repo: RepoOpt,
+    /// Follow the run's log until it finishes; exit 1 if it fails
+    #[arg(short, long)]
+    follow: bool,
 }
 
 #[derive(Subcommand)]
@@ -251,6 +275,9 @@ async fn run() -> Result<ExitCode> {
             BuildCommand::Cancel(args) => cmd_build_control(Verb::Cancel, args).await,
         },
         Command::Log(args) => cmd_log(args).await,
+        Command::Schedule {
+            command: ScheduleCommand::Run(args),
+        } => cmd_schedule_run(args).await,
     }
 }
 
@@ -563,6 +590,49 @@ async fn cmd_log(args: LogArgs) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::FAILURE)
+}
+
+async fn cmd_schedule_run(args: ScheduleRunArgs) -> Result<ExitCode> {
+    let (client, repo) = resolve_client_and_repo(&args.repo)?;
+    let repo = require_repo(repo)?;
+    let slug = format!("{}/{}", repo.owner, repo.name);
+    let run = match client
+        .run_schedule(&repo, &args.schedule, &args.effect)
+        .await
+    {
+        Ok(run) => run,
+        Err(err) if err.is_not_found() => anyhow::bail!(
+            "{slug} has no schedule {:?} with effect {:?}; the names are \
+             herculesCI.onSchedule.<schedule>.outputs.effects.<effect> in its flake",
+            args.schedule,
+            args.effect
+        ),
+        Err(err) => return Err(err.into()),
+    };
+    println!(
+        "started {}/{} on {slug} (run {})",
+        args.schedule, args.effect, run.run_id
+    );
+    if !args.follow {
+        println!(
+            "follow with: nbo log -R {slug} --effect-run {} --follow",
+            run.run_id
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    // A run just started is pending and has no log to stream yet.
+    let mut state = client.effect_run(&repo, run.run_id).await?;
+    while state.status == Status::Pending {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        state = client.effect_run(&repo, run.run_id).await?;
+    }
+    // A skipped run never gets a log.
+    if matches!(state.status, Status::Skipped | Status::SkippedLocal) {
+        let reason = state.skip_reason.as_deref().unwrap_or("no reason given");
+        println!("skipped: {reason}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    print_effect_log(&client, &repo, run.run_id, 200, true).await
 }
 
 async fn print_effect_log(
