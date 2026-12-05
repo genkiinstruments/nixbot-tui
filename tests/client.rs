@@ -2,6 +2,7 @@ use futures_util::StreamExt;
 use nixbot_tui::{
     actions::{Action, Target, Verb},
     api::{Client, Error, LogEvent, RepoRef, Status},
+    cli::build_number_for_commit,
     config::Token,
 };
 use wiremock::{
@@ -262,4 +263,146 @@ async fn run_schedule_unknown_pair_is_not_found() {
         .await
         .unwrap_err();
     assert!(err.is_not_found(), "{err}");
+}
+
+#[tokio::test]
+async fn build_number_for_commit_queries_commit_filter() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/repos/github/example/project/builds"))
+        .and(query_param(
+            "commit",
+            "ec99e5e01e66567aa63358e1de9d1eafec99e5e0",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "items": [{
+                "id": 3020,
+                "number": 120,
+                "commit_sha": "ec99e5e01e66567aa63358e1de9d1eafec99e5e0",
+                "branch": "feat/widget",
+                "pr_number": 42,
+                "pr_author": "github:alice",
+                "status": "succeeded",
+                "error": null,
+                "created_at": "2026-01-15T11:38:45.177210Z",
+                "started_at": "2026-01-15T11:38:45.799998Z",
+                "finished_at": "2026-01-15T11:40:00.000000Z",
+                "eval_queue": null
+            }],
+            "page": 1,
+            "has_next": false
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let number = build_number_for_commit(
+        &client(&server),
+        &repo(),
+        "ec99e5e01e66567aa63358e1de9d1eafec99e5e0",
+    )
+    .await
+    .unwrap();
+    assert_eq!(number, 120);
+}
+
+#[tokio::test]
+async fn build_number_for_commit_errors_when_no_build_matches() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/repos/github/example/project/builds"))
+        .and(query_param("commit", "deadbeef00000000"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "items": [],
+            "page": 1,
+            "has_next": false
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let err = build_number_for_commit(&client(&server), &repo(), "deadbeef00000000")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("deadbeef"), "{err}");
+    assert!(err.to_string().contains("example/project"), "{err}");
+}
+
+#[tokio::test]
+async fn attribute_history_fetches_and_decodes_entries() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/api/repos/github/example/project/attrs/checks.x86_64-linux.tests",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "id": 901,
+                "build_id": 3020,
+                "attr": "checks.x86_64-linux.tests",
+                "status": "failed",
+                "cached": false,
+                "error": "exit code 1",
+                "started_at": "2026-01-15T11:39:00Z",
+                "finished_at": "2026-01-15T11:40:00Z",
+                "build_number": 120,
+                "branch": "main",
+                "commit_sha": "ec99e5e01e66567aa63358e1de9d1eafec99e5e0",
+                "build_created_at": "2026-01-15T11:38:45Z"
+            },
+            {
+                "id": 850,
+                "build_id": 3019,
+                "attr": "checks.x86_64-linux.tests",
+                "status": "succeeded",
+                "cached": true,
+                "error": null,
+                "started_at": "2026-01-14T11:39:00Z",
+                "finished_at": "2026-01-14T11:39:01Z",
+                "build_number": 119,
+                "branch": "main",
+                "commit_sha": "991d39a8e2f2deaf6652f70a2db542f7991d39a8",
+                "build_created_at": "2026-01-14T11:38:45Z"
+            }
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let history = client(&server)
+        .attribute_history(&repo(), "checks.x86_64-linux.tests")
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].build_number, 120);
+    assert_eq!(history[0].attribute.status, Status::Failed);
+    assert_eq!(history[1].build_number, 119);
+    assert_eq!(history[1].attribute.status, Status::Succeeded);
+}
+
+#[tokio::test]
+async fn approve_pr_posts_with_the_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/repos/github/example/project/pulls/42/approve"))
+        .and(header("authorization", "Bearer secret"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"pr_number": 42, "action": "approve"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let res = client(&server).approve_pr(&repo(), 42).await.unwrap();
+    assert_eq!(res.pr_number, 42);
+}
+
+#[tokio::test]
+async fn approve_pr_without_a_token_sends_nothing() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let anonymous = Client::new(&server.uri(), None).unwrap();
+    let err = anonymous.approve_pr(&repo(), 42).await.unwrap_err();
+    assert!(matches!(err, Error::NoToken(_)), "{err}");
 }

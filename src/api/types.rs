@@ -151,6 +151,7 @@ pub struct QueueEntry {
     pub owner: String,
     pub project_name: String,
     pub url: String,
+    pub queue_position: Option<u32>,
 }
 
 impl QueueEntry {
@@ -187,6 +188,16 @@ pub struct Attribute {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AttributeHistoryEntry {
+    #[serde(flatten)]
+    pub attribute: Attribute,
+    pub build_number: u64,
+    pub branch: String,
+    pub commit_sha: String,
+    pub build_created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Effect {
     pub id: u64,
     pub kind: String,
@@ -219,6 +230,12 @@ pub struct EffectRun {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ScheduleRun {
     pub run_id: u64,
+}
+
+/// Result of approving a PR held by the contributor gate.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ApproveResult {
+    pub pr_number: u64,
 }
 
 /// A cue from `/api/events` that something about a build changed.
@@ -344,6 +361,8 @@ mod tests {
         let eval_queue = queue[2].build.eval_queue.as_ref().unwrap();
         assert_eq!(eval_queue.position, Some(1));
         assert_eq!(eval_queue.blocked_by[0].number, 121);
+        assert_eq!(queue[0].queue_position, None);
+        assert_eq!(queue[2].queue_position, Some(1));
     }
 
     #[test]
