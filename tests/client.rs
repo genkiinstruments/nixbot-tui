@@ -208,3 +208,58 @@ fn web_urls_keep_a_base_path() {
         "https://ci.example.org/nixbot/repos/github/example/project/builds/3/logs/checks.x86_64-linux.tests"
     );
 }
+
+#[tokio::test]
+async fn run_schedule_posts_schedule_and_effect_with_the_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/api/repos/github/example/project/schedules/flake-update/effects/update/run",
+        ))
+        .and(header("authorization", "Bearer secret"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"run_id": 53140, "action": "run"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let run = client(&server)
+        .run_schedule(&repo(), "flake-update", "update")
+        .await
+        .unwrap();
+    assert_eq!(run.run_id, 53140);
+}
+
+#[tokio::test]
+async fn run_schedule_without_a_token_sends_nothing() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let anonymous = Client::new(&server.uri(), None).unwrap();
+    let err = anonymous
+        .run_schedule(&repo(), "flake-update", "update")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::NoToken(_)), "{err}");
+}
+
+#[tokio::test]
+async fn run_schedule_unknown_pair_is_not_found() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(404)
+                .set_body_json(serde_json::json!({"detail": "unknown schedule"})),
+        )
+        .mount(&server)
+        .await;
+    let err = client(&server)
+        .run_schedule(&repo(), "flake-update", "nope")
+        .await
+        .unwrap_err();
+    assert!(err.is_not_found(), "{err}");
+}

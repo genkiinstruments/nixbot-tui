@@ -1,6 +1,6 @@
 ---
 name: nixbot-cli
-description: Inspect and control nixbot CI builds with nbo. Use to find the build for a branch/PR, watch it, list failed attributes, fetch failure logs, restart or cancel builds.
+description: Inspect and control nixbot CI builds with nbo. Use to find the build for a branch/PR, watch it, list failed attributes, fetch failure logs, restart or cancel builds, or start a scheduled (onSchedule) effect such as the nightly flake update now.
 ---
 
 Server, first match: `NIXBOT_URL`; the `~/.config/nixbot/hosts.toml` entry whose
@@ -25,6 +25,7 @@ nbo log --effect-run 9185                    # any effect run by id, e.g. schedu
 nbo build restart 412 --attr treefmt         # token: NIXBOT_TOKEN / hosts.toml
 nbo build restart 412 --effects|--effect deploy  # all or one (repeatable)
 nbo build cancel 412 [--effects|--effect deploy]
+nbo schedule run flake-update update [-f]    # start an onSchedule effect now (repo admin)
 ```
 
 Attribute and effect args accept unambiguous substrings; `--json` for
