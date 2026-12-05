@@ -16,7 +16,7 @@ use tui_input::{Input, backend::crossterm::EventHandler};
 use crate::{
     actions::{Action, Target, Verb},
     api::{Attribute, Build, BuildDetail, Effect, RepoRef, Status},
-    format::{EffectSummary, Progress},
+    format::{BuildTiming, EffectSummary, Progress},
     search::Search,
 };
 
@@ -44,6 +44,7 @@ pub struct Row {
     pub build: Build,
     pub progress: Option<Progress>,
     pub effects: Option<EffectSummary>,
+    pub timing: Option<BuildTiming>,
     /// Attribute and effect names, which the search matches too.
     pub names: Vec<String>,
     pub build_url: String,
@@ -66,6 +67,7 @@ impl Row {
             build,
             progress: None,
             effects: None,
+            timing: None,
             names: Vec::new(),
             build_url,
             pr_url,
@@ -1201,6 +1203,7 @@ impl DetailView {
         row.build = build.clone();
         row.progress = Some(Progress::of(attributes));
         row.effects = Some(EffectSummary::of(effects));
+        row.timing = Some(BuildTiming::of(build, attributes, effects));
         *shown = Some(detail);
         *error = None;
 

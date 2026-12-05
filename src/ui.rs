@@ -11,7 +11,7 @@ use ratatui::{
 use crate::{
     api::{Attribute, Build, Effect, Outcome, Status},
     app::{App, DetailView, FlashKind, LogSource, LogView, Modal, Pane, Row, Scope},
-    format::{age, glyph, progress_text, queue_note, short_sha},
+    format::{BuildTiming, age, glyph, progress_text, queue_note, short_sha},
 };
 
 const LIST_KEYS: &str = "j/k move · ⏎ open · / search · p repo · a active only · r restart · \
@@ -215,6 +215,9 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                 let title = app.prs.get(&(key.repo.clone(), n)).cloned().flatten();
                 title.map_or(format!("#{n}"), |pr| format!("#{n} {}", pr.title))
             });
+            let timing = row
+                .timing
+                .unwrap_or_else(|| BuildTiming::of(build, &[], &[]));
 
             TableRow::new([
                 status_cell(&build.status),
@@ -225,6 +228,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                 Cell::from(short_sha(&build.commit_sha).to_owned()).dark_gray(),
                 Cell::from(progress_text(build, row.progress)).style(status_style(&build.status)),
                 effects_cell(row),
+                Cell::from(timing.total_text(now)).dark_gray(),
                 Cell::from(age(build.created_at, now)).dark_gray(),
             ])
         })
@@ -241,6 +245,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             Constraint::Length(8),
             Constraint::Length(13),
             Constraint::Length(11),
+            Constraint::Length(7),
             Constraint::Length(6),
         ],
     )
@@ -254,6 +259,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             "commit",
             "progress",
             "effects",
+            "time",
             "age",
         ])
         .bold(),
@@ -278,9 +284,19 @@ fn effects_cell(row: &Row) -> Cell<'static> {
 }
 
 fn draw_detail(frame: &mut Frame, area: Rect, view: &mut DetailView, pr_title: Option<&str>) {
+    let summary_lines = summary_lines(view, pr_title);
+    let summary_height = u16::try_from(summary_lines.len())
+        .unwrap_or(4)
+        .saturating_add(2)
+        .clamp(5, 7);
     let [summary, body] =
-        Layout::vertical([Constraint::Length(5), Constraint::Fill(1)]).areas(area);
-    frame.render_widget(summary_text(view, pr_title), summary);
+        Layout::vertical([Constraint::Length(summary_height), Constraint::Fill(1)]).areas(area);
+    frame.render_widget(
+        Paragraph::new(summary_lines)
+            .wrap(Wrap { trim: true })
+            .block(Block::bordered()),
+        summary,
+    );
 
     let has_effects = !view.effects().is_empty();
     let [attrs, effects] = if !has_effects {
@@ -298,7 +314,8 @@ fn draw_detail(frame: &mut Frame, area: Rect, view: &mut DetailView, pr_title: O
     }
 }
 
-fn summary_text<'a>(view: &'a DetailView, pr_title: Option<&'a str>) -> Paragraph<'a> {
+fn summary_lines<'a>(view: &'a DetailView, pr_title: Option<&'a str>) -> Vec<Line<'a>> {
+    let now = Timestamp::now();
     let Row { key, build, .. } = &view.row;
     let Build {
         number,
@@ -323,17 +340,31 @@ fn summary_text<'a>(view: &'a DetailView, pr_title: Option<&'a str>) -> Paragrap
         status_line.push(Span::from(format!(" · {note}")).dark_gray());
     }
 
+    let timing = view.detail.as_ref().map_or_else(
+        || {
+            view.row
+                .timing
+                .unwrap_or_else(|| BuildTiming::of(build, &[], &[]))
+        },
+        |d| BuildTiming::of(&d.build, &d.attributes, &d.effects),
+    );
+
     let mut lines = vec![
         Line::from(status_line),
         Line::from(format!(
             "branch {branch} · commit {} · {} ago{}",
             short_sha(commit_sha),
-            age(*created_at, Timestamp::now()),
+            age(*created_at, now),
             pr_author
                 .as_ref()
                 .map_or(String::new(), |a| format!(" · by {a}")),
         )),
     ];
+
+    if let Some(breakdown) = timing.breakdown(now) {
+        let verb = if timing.is_active { "elapsed" } else { "took" };
+        lines.push(Line::from(format!("{verb} {breakdown}")).dark_gray());
+    }
 
     if let Some(n) = pr_number {
         lines.push(Line::from(format!(
@@ -346,9 +377,7 @@ fn summary_text<'a>(view: &'a DetailView, pr_title: Option<&'a str>) -> Paragrap
         lines.push(Line::from(err.as_str()).red());
     }
 
-    Paragraph::new(lines)
-        .wrap(Wrap { trim: true })
-        .block(Block::bordered())
+    lines
 }
 
 fn pane_block(title: String, is_focused: bool) -> Block<'static> {

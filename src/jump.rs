@@ -8,7 +8,7 @@ use futures_util::future::try_join_all;
 use crate::{
     api::{Attribute, BuildDetail, Client, Effect, Repo},
     app::{BuildKey, Jump, Row},
-    format::{EffectSummary, Progress},
+    format::{BuildTiming, EffectSummary, Progress},
 };
 
 /// What to open on start.
@@ -178,6 +178,11 @@ pub async fn resolve(
     let row = Row {
         progress: Some(Progress::of(&detail.attributes)),
         effects: Some(EffectSummary::of(&detail.effects)),
+        timing: Some(BuildTiming::of(
+            &detail.build,
+            &detail.attributes,
+            &detail.effects,
+        )),
         ..Row::new(key, detail.build.clone(), &url, build_url)
     };
 

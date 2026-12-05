@@ -8,7 +8,7 @@ use nixbot_tui::{
     api::Client,
     app::{Row, Scope, sort_rows},
     config,
-    format::{age, glyph, progress_text, short_sha},
+    format::{BuildTiming, age, glyph, progress_text, short_sha},
     jump::{self, Selector},
     runtime,
     tasks::{Tasks, pr_info},
@@ -105,6 +105,7 @@ async fn dump_rows(clients: Vec<Client>, scope: Scope) -> Result<()> {
         build,
         progress,
         effects,
+        timing,
         ..
     } in rows
     {
@@ -117,10 +118,13 @@ async fn dump_rows(clients: Vec<Client>, scope: Scope) -> Result<()> {
         };
         let progress = progress_text(&build, progress);
         let effects = effects.map(|e| e.to_string()).unwrap_or_default();
+        let took = timing
+            .unwrap_or_else(|| BuildTiming::of(&build, &[], &[]))
+            .total_text(now);
 
         writeln!(
             out,
-            "{} {:<11} #{:<5} {:<28} {:<32} {:<8} {:<12} {:<10} {:>6}  {pr}",
+            "{} {:<11} #{:<5} {:<28} {:<32} {:<8} {:<12} {:<10} {:>6} {:>6}  {pr}",
             glyph(&build.status),
             build.status.label(),
             build.number,
@@ -129,6 +133,7 @@ async fn dump_rows(clients: Vec<Client>, scope: Scope) -> Result<()> {
             short_sha(&build.commit_sha),
             progress,
             effects,
+            took,
             age(build.created_at, now),
         )?;
     }

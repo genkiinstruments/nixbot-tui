@@ -16,7 +16,7 @@ use tokio::{process::Command, sync::mpsc};
 use crate::{
     api::{Build, Client, EffectEvent, EffectRun, LogEvent, RepoRef, Status},
     app::{BuildKey, Cmd, Feed, FeedTx, LOG_TAIL, LogSource, Msg, PrInfo, Row, Scope},
-    format::{EffectSummary, Progress},
+    format::{BuildTiming, EffectSummary, Progress},
 };
 
 /// Builds read per host besides the queue, newest first.
@@ -44,6 +44,7 @@ pub struct Tasks {
 struct Counts {
     progress: Progress,
     effects: EffectSummary,
+    timing: BuildTiming,
     /// Attribute and effect names, for the search.
     names: Vec<String>,
 }
@@ -226,6 +227,7 @@ impl Tasks {
                 Counts {
                     progress: Progress::of(&detail.attributes),
                     effects: EffectSummary::of(&detail.effects),
+                    timing: BuildTiming::of(&detail.build, &detail.attributes, &detail.effects),
                     names: attrs.chain(effects).collect(),
                 }
             }
@@ -234,10 +236,12 @@ impl Tasks {
         let Counts {
             progress,
             effects,
+            timing,
             names,
         } = counts.clone();
         row.progress = Some(progress);
         row.effects = Some(effects);
+        row.timing = Some(timing);
         row.names = names;
 
         if !row.is_active() {
