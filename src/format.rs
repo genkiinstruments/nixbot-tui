@@ -49,6 +49,15 @@ pub fn age(since: Timestamp, now: Timestamp) -> String {
     format_duration(since.duration_until(now))
 }
 
+/// Duration of an item that started at `started` and finished at `finished` (or is still running at `now`).
+pub fn duration_between(
+    started: Option<Timestamp>,
+    finished: Option<Timestamp>,
+    now: Timestamp,
+) -> Option<String> {
+    started.map(|s| age(s, finished.unwrap_or(now)))
+}
+
 pub fn short_sha(sha: &str) -> &str {
     sha.get(..8).unwrap_or(sha)
 }
@@ -460,5 +469,23 @@ mod tests {
         assert_eq!(timing.total(now), None);
         assert_eq!(timing.breakdown(now), None);
         assert_eq!(timing.total_text(now), "");
+    }
+
+    #[test]
+    fn duration_between_handles_pending_running_and_finished() {
+        let start: Timestamp = "2026-12-06T14:45:00Z".parse().unwrap();
+        let finish: Timestamp = "2026-12-06T14:45:17Z".parse().unwrap();
+        let now: Timestamp = "2026-12-06T14:46:05Z".parse().unwrap();
+
+        assert_eq!(duration_between(None, None, now), None);
+        assert_eq!(duration_between(None, Some(finish), now), None);
+        assert_eq!(
+            duration_between(Some(start), Some(finish), now).as_deref(),
+            Some("17s")
+        );
+        assert_eq!(
+            duration_between(Some(start), None, now).as_deref(),
+            Some("1m5s")
+        );
     }
 }

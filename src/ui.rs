@@ -11,7 +11,7 @@ use ratatui::{
 use crate::{
     api::{Attribute, Build, Effect, Outcome, Status},
     app::{App, DetailView, FlashKind, LogSource, LogView, Modal, Pane, Row, Scope},
-    format::{BuildTiming, age, glyph, progress_text, queue_note, short_sha},
+    format::{BuildTiming, age, duration_between, glyph, progress_text, queue_note, short_sha},
 };
 
 const LIST_KEYS: &str = "j/k move · ⏎ open · / search · p repo · a active only · r restart · \
@@ -390,10 +390,7 @@ fn pane_block(title: String, is_focused: bool) -> Block<'static> {
 }
 
 fn duration(started: Option<Timestamp>, finished: Option<Timestamp>) -> String {
-    match started {
-        Some(started) => age(started, finished.unwrap_or_else(Timestamp::now)),
-        None => String::new(),
-    }
+    duration_between(started, finished, Timestamp::now()).unwrap_or_default()
 }
 
 fn draw_attrs(frame: &mut Frame, area: Rect, view: &mut DetailView) {

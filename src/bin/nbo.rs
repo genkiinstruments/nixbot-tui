@@ -11,7 +11,7 @@ use nixbot_tui::{
         repo_remote_host_path, resolve_attr, resolve_effect,
     },
     config,
-    format::{BuildTiming, queue_note, short_sha},
+    format::{BuildTiming, duration_between, queue_note, short_sha},
 };
 
 #[derive(Parser)]
@@ -372,13 +372,16 @@ async fn cmd_attr_history(args: AttrHistoryArgs) -> Result<ExitCode> {
         eprintln!("no history for {:?} in {repo}", args.attr);
         return Ok(ExitCode::SUCCESS);
     }
+    let now = jiff::Timestamp::now();
     for h in entries.into_iter().take(args.limit.unwrap_or(usize::MAX)) {
         let icon = status_icon(&h.attribute.status);
         let label = h.attribute.status.label();
         let sha = short_sha(&h.commit_sha);
+        let dur = duration_between(h.attribute.started_at, h.attribute.finished_at, now)
+            .unwrap_or_default();
         let line = format!(
-            "{:<4} {icon} {:<17} {:<12}  {sha}  {}\n",
-            h.build_number, label, h.branch, h.build_created_at
+            "{:<4} {icon} {:<17} {:<12}  {sha}  {:>7}  {}\n",
+            h.build_number, label, h.branch, dur, h.build_created_at
         );
         if !write_stdout(&line) {
             return Ok(ExitCode::SUCCESS);
@@ -418,6 +421,7 @@ async fn cmd_build_list(args: BuildListArgs) -> Result<ExitCode> {
             args.status.as_deref(),
         )
         .await?;
+    let now = jiff::Timestamp::now();
     let iter = page
         .items
         .into_iter()
@@ -430,9 +434,10 @@ async fn cmd_build_list(args: BuildListArgs) -> Result<ExitCode> {
             .map(|n| format!("{n:>4}"))
             .unwrap_or_else(|| "    ".to_owned());
         let sha: String = b.commit_sha.chars().take(12).collect();
+        let dur = BuildTiming::of(&b, &[], &[]).total_text(now);
         let line = format!(
-            "{:<4} {icon} {:<10} {:<12} {pr}  {sha}  {}\n",
-            b.number, label, b.branch, b.created_at
+            "{:<4} {icon} {:<10} {:<12} {pr}  {sha}  {:>7}  {}\n",
+            b.number, label, b.branch, dur, b.created_at
         );
         if !write_stdout(&line) {
             return Ok(ExitCode::SUCCESS);
@@ -469,8 +474,9 @@ async fn cmd_build_view(args: BuildViewArgs) -> Result<ExitCode> {
         b.status.label(),
         b.branch
     );
+    let now = jiff::Timestamp::now();
     let timing = BuildTiming::of(b, &detail.attributes, &detail.effects);
-    if let Some(breakdown) = timing.breakdown(jiff::Timestamp::now()) {
+    if let Some(breakdown) = timing.breakdown(now) {
         println!("time: {breakdown}");
     }
     if let Some(err) = &b.error {
@@ -492,17 +498,12 @@ async fn cmd_build_view(args: BuildViewArgs) -> Result<ExitCode> {
         failed.len(),
         active.len()
     );
-    for a in &failed {
+    for a in failed.iter().chain(active.iter()) {
+        let dur = duration_between(a.started_at, a.finished_at, now)
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default();
         println!(
-            "  {} {} {}",
-            status_icon(&a.status),
-            a.status.label(),
-            a.attr
-        );
-    }
-    for a in &active {
-        println!(
-            "  {} {} {}",
+            "  {} {} {}{dur}",
             status_icon(&a.status),
             a.status.label(),
             a.attr
@@ -511,8 +512,11 @@ async fn cmd_build_view(args: BuildViewArgs) -> Result<ExitCode> {
     if !detail.effects.is_empty() {
         println!("effects:");
         for e in &detail.effects {
+            let dur = duration_between(e.started_at, e.finished_at, now)
+                .map(|d| format!(", {d}"))
+                .unwrap_or_default();
             println!(
-                "  {} {:<10} {} (run {})",
+                "  {} {:<10} {} (run {}{dur})",
                 status_icon(&e.status),
                 e.status.label(),
                 e.label(),
@@ -548,12 +552,21 @@ async fn cmd_build_watch(args: BuildWatchArgs) -> Result<ExitCode> {
             Vec::new()
         };
 
+        let now = jiff::Timestamp::now();
         for a in &detail.attributes {
             if !target_attrs.is_empty() && !target_attrs.contains(&a.attr) {
                 continue;
             }
             if !a.status.is_active() && seen.get(&a.attr) != Some(&a.status) {
-                println!("{} {} {}", status_icon(&a.status), a.status.label(), a.attr);
+                let dur = duration_between(a.started_at, a.finished_at, now)
+                    .map(|d| format!(" ({d})"))
+                    .unwrap_or_default();
+                println!(
+                    "{} {} {}{dur}",
+                    status_icon(&a.status),
+                    a.status.label(),
+                    a.attr
+                );
                 seen.insert(a.attr.clone(), a.status.clone());
             }
         }
