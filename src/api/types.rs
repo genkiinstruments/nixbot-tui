@@ -127,6 +127,8 @@ pub struct Build {
     pub created_at: Timestamp,
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
+    #[serde(default)]
+    pub eval_duration_ms: Option<u64>,
     pub eval_queue: Option<EvalQueue>,
 }
 

@@ -11,7 +11,7 @@ use nixbot_tui::{
         repo_remote_host_path, resolve_attr, resolve_effect,
     },
     config,
-    format::{queue_note, short_sha},
+    format::{BuildTiming, queue_note, short_sha},
 };
 
 #[derive(Parser)]
@@ -469,6 +469,10 @@ async fn cmd_build_view(args: BuildViewArgs) -> Result<ExitCode> {
         b.status.label(),
         b.branch
     );
+    let timing = BuildTiming::of(b, &detail.attributes, &detail.effects);
+    if let Some(breakdown) = timing.breakdown(jiff::Timestamp::now()) {
+        println!("time: {breakdown}");
+    }
     if let Some(err) = &b.error {
         println!("error: {err}");
     }
